@@ -1,0 +1,66 @@
+# 产线换班 FIFO 空读热修演练 —— Docker Compose
+#
+#   docker compose up -d --build          # 启动 app（默认 busy 缺陷基线）
+#   ./scripts/demo.sh                      # 一键全流程演示 + 自测 + strace 对照
+#   docker compose run --rm -T tool round --count 5 --interval 0.3
+#   docker compose run --rm -T tool split --gap 1.2
+#   docker compose run --rm -T tool truncate
+#   curl -X POST localhost:8000/api/hotfix   # 同进程热修
+#   curl -X POST localhost:8000/api/rollback # 同进程回退
+#
+# app 容器内置 strace，并授予 SYS_PTRACE + 关闭 seccomp 限制，
+# 供 scripts/selfcheck.py --strace-attach 与 scripts/strace_window.sh 附着 PID 1。
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: inspect-fifo-drill:1.0
+    container_name: inspect-fifo-app
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      FIFO_PATH: /data/inspect.fifo
+      APP_MODE: "${APP_MODE:-busy}"
+      ARTIFACT_DIR: /artifacts
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - fifo-data:/data
+      - ./artifacts:/artifacts
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp:unconfined
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"
+      interval: 2s
+      timeout: 3s
+      start_period: 5s
+      retries: 30
+
+  tool:
+    image: inspect-fifo-drill:1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["tool"]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      FIFO_PATH: /data/inspect.fifo
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - fifo-data:/data
+    # 形如: docker compose run --rm -T tool round --count 4
+    entrypoint: ["python", "/app/tool/sample_tool.py"]
+    command: ["--help"]
+
+volumes:
+  fifo-data:
+    name: inspect-fifo-data

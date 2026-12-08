@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIFO 换班空读热修演练 · SSE 双客户端</title>
+<style>
+  :root {
+    --bg: #0e1420; --panel: #161e2e; --panel2: #1c2740;
+    --border: #2a3550; --text: #e6ecf8; --muted: #8fa0c0;
+    --ok: #34d399; --ng: #f87171; --warn: #fbbf24; --info: #60a5fa; --hot: #22d3ee;
+    --busy: #f87171; --blocking: #34d399;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: radial-gradient(1200px 600px at 80% -10%, #1b2942 0%, var(--bg) 55%); color: var(--text); }
+  header { padding: 18px 24px 12px; border-bottom: 1px solid var(--border); }
+  h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: .5px; }
+  .sub { color: var(--muted); font-size: 13px; line-height: 1.6; }
+  .chips { display:flex; flex-wrap: wrap; gap:8px; margin-top:12px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:4px 10px;
+          border:1px solid var(--border); border-radius:999px; background: var(--panel); color: var(--muted);
+          font-family: var(--mono); }
+  .dot { width:8px; height:8px; border-radius:50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow:0 0 8px var(--ok); animation: pulse 1.6s infinite; }
+  .dot.bad { background: var(--ng); box-shadow:0 0 8px var(--ng); }
+  @keyframes pulse { 50% { opacity:.45; } }
+  .chip.mode-busy { color:#fff; border-color: var(--busy); background: rgba(248,113,113,.18); }
+  .chip.mode-blocking { color:#06281d; border-color: var(--blocking); background: rgba(52,211,153,.9); font-weight:700; }
+
+  main { display:grid; grid-template-columns: 1fr 1fr 340px; gap:14px; padding:16px 24px 28px; align-items:start; }
+  @media (max-width: 1180px) { main { grid-template-columns: 1fr; } }
+
+  .panel { background: var(--panel); border:1px solid var(--border); border-radius:12px; overflow:hidden;
+           display:flex; flex-direction:column; min-height: 420px; }
+  .panel-head { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--border);
+                background: linear-gradient(180deg, var(--panel2), var(--panel)); }
+  .panel-head .title { font-weight:700; font-size:14px; }
+  .panel-head .spacer { flex:1; }
+  .cnt { font-family: var(--mono); font-size:12px; color: var(--muted); }
+  .cnt b { color: var(--text); }
+  .log { height: 460px; overflow-y:auto; padding:8px 10px; font-family: var(--mono); font-size:12px; line-height:1.55; }
+  .row { padding:3px 6px; border-radius:6px; white-space: pre-wrap; word-break: break-all; }
+  .row:nth-child(even) { background: rgba(255,255,255,.025); }
+  .row .t { color: #64748b; margin-right:6px; }
+  .tag { display:inline-block; min-width:64px; text-align:center; border-radius:4px; padding:0 6px; margin-right:6px;
+         font-size:11px; font-weight:700; }
+  .tag.hello { background:#334155; color:#cbd5e1; }
+  .tag.line { background: rgba(96,165,250,.18); color: var(--info); }
+  .tag.round_start { background: rgba(34,211,238,.15); color: var(--hot); }
+  .tag.round_end { background: rgba(52,211,153,.16); color: var(--ok); }
+  .tag.truncated { background: rgba(251,191,36,.18); color: var(--warn); }
+  .tag.strategy { background: rgba(167,139,250,.2); color: #c4b5fd; }
+  .tag.error { background: rgba(248,113,113,.2); color: var(--ng); }
+  .badge { font-weight:700; padding:0 5px; border-radius:4px; font-size:11px; }
+  .badge.OK { background: rgba(52,211,153,.2); color: var(--ok); }
+  .badge.NG { background: rgba(248,113,113,.2); color: var(--ng); }
+  .badge.WARN { background: rgba(251,191,36,.2); color: var(--warn); }
+  .empty { color:#5b6b8c; padding:18px; text-align:center; font-size:12px; }
+
+  aside { display:flex; flex-direction:column; gap:14px; }
+  .card { background: var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; }
+  .card h3 { margin:0 0 10px; font-size:13px; letter-spacing:1px; color: var(--muted); text-transform:uppercase; }
+  .btns { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
+  button { cursor:pointer; border-radius:8px; border:1px solid var(--border); padding:10px 8px; font-size:13px;
+           font-weight:700; color: var(--text); background: var(--panel2); transition: transform .05s, filter .15s; }
+  button:hover { filter: brightness(1.2); }
+  button:active { transform: translateY(1px); }
+  button.hotfix { background: linear-gradient(180deg,#0e7490,#155e75); border-color:#22d3ee; color:#ecfeff; }
+  button.rollback { background: linear-gradient(180deg,#991b1b,#7f1d1d); border-color:#f87171; color:#fef2f2; }
+  button:disabled { opacity:.5; cursor: wait; }
+  #action-msg { margin-top:8px; font-size:12px; color: var(--muted); min-height:18px; font-family: var(--mono); }
+  .stat-grid { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
+  .stat { background: var(--panel2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; }
+  .stat .k { font-size:11px; color: var(--muted); }
+  .stat .v { font-family: var(--mono); font-size:17px; font-weight:700; margin-top:2px; }
+  .stat .v.small { font-size:13px; }
+  .v.red { color: var(--ng); } .v.green { color: var(--ok); } .v.amber { color: var(--warn); } .v.blue { color: var(--info); }
+  .cmd { font-family: var(--mono); font-size:11.5px; background:#0b1120; border:1px solid var(--border);
+         border-radius:8px; padding:8px 10px; margin:6px 0; color:#a5f3fc; overflow-x:auto; white-space:nowrap; }
+  .steps { font-size:12.5px; color: var(--muted); line-height:1.7; margin:0; padding-left:18px; }
+  .steps code { color:#c4b5fd; font-family: var(--mono); }
+  footer { padding:0 24px 22px; color:#5b6b8c; font-size:12px; }
+  a { color: var(--info); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏭 产线换班 · Linux FIFO 空读热修演练 <span style="font-size:12px;color:var(--muted)">FastAPI + SSE × 2 + strace 对照</span></h1>
+  <div class="sub">
+    点检工具退出后，值班台转发进程在 FIFO EOF 上紧循环空读（<code>read()=0</code> 风暴）。
+    本面板两个订阅端 A/B 常驻同一 SSE 连接；右侧可<b>同进程热修</b>为阻塞等待并<b>回退</b>。
+    半行接完才推送；发端关闭即通知本轮结束，残行报截断并丢弃。
+  </div>
+  <div class="chips">
+    <span class="chip" id="chip-mode"><span class="dot"></span>策略: <b id="st-mode">--</b></span>
+    <span class="chip"><span class="dot" id="dot-reader"></span>读线程: <b id="st-wait">--</b></span>
+    <span class="chip">FIFO: <b id="st-fifo">--</b></span>
+    <span class="chip">运行: <b id="st-uptime">--</b></span>
+    <span class="chip">订阅: <b id="st-subs">0</b></span>
+    <span class="chip">空读速率: <b id="st-empty-rate" class="red">--</b> /s</span>
+  </div>
+</header>
+
+<main>
+  <section class="panel" id="panel-A">
+    <div class="panel-head">
+      <span class="dot" id="dot-A"></span><span class="title">订阅客户端 A（SSE）</span>
+      <span class="spacer"></span>
+      <span class="cnt">完整行 <b id="cnt-A-lines">0</b></span>
+      <span class="cnt">轮次 <b id="cnt-A-rounds">0</b></span>
+      <span class="cnt">截断 <b id="cnt-A-trunc">0</b></span>
+    </div>
+    <div class="log" id="log-A"><div class="empty">等待 SSE 事件…</div></div>
+  </section>
+
+  <section class="panel" id="panel-B">
+    <div class="panel-head">
+      <span class="dot" id="dot-B"></span><span class="title">订阅客户端 B（SSE）</span>
+      <span class="spacer"></span>
+      <span class="cnt">完整行 <b id="cnt-B-lines">0</b></span>
+      <span class="cnt">轮次 <b id="cnt-B-rounds">0</b></span>
+      <span class="cnt">截断 <b id="cnt-B-trunc">0</b></span>
+    </div>
+    <div class="log" id="log-B"><div class="empty">等待 SSE 事件…</div></div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h3>等待策略（同进程热修 / 回退）</h3>
+      <div class="btns">
+        <button class="hotfix" id="btn-hotfix">⚡ 热修：阻塞等待</button>
+        <button class="rollback" id="btn-rollback">↩ 回退：忙读基线</button>
+      </div>
+      <div id="action-msg">尚未切换策略。</div>
+    </div>
+
+    <div class="card">
+      <h3>转发进程计数（/api/state）</h3>
+      <div class="stat-grid">
+        <div class="stat"><div class="k">完整结果 lines_total</div><div class="v blue" id="st-lines">0</div></div>
+        <div class="stat"><div class="k">结束轮次 rounds</div><div class="v" id="st-rounds">0</div></div>
+        <div class="stat"><div class="k">截断残行</div><div class="v amber" id="st-trunc">0</div></div>
+        <div class="stat"><div class="k">busy 空读累计</div><div class="v red" id="st-empty">0</div></div>
+        <div class="stat"><div class="k">策略切换次数</div><div class="v" id="st-switches">0</div></div>
+        <div class="stat"><div class="k">读线程状态</div><div class="v small" id="st-wait2">--</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>演练发端命令（另开终端）</h3>
+      <ol class="steps">
+        <li>启动栈：<code>./scripts/demo.sh</code></li>
+        <li>完整一轮：<div class="cmd">docker compose run --rm -T tool round --count 4 --interval 0.2</div></li>
+        <li>拆行（半行）：<div class="cmd">docker compose run --rm -T tool split --gap 1.2</div></li>
+        <li>断开+残行：<div class="cmd">docker compose run --rm -T tool truncate</div></li>
+        <li>续报单行：<div class="cmd">docker compose run --rm -T tool oneline INS-NEXT-01 OK</div></li>
+        <li>strace 对照：<div class="cmd">scripts/strace_window.sh before-busy 5</div></li>
+      </ol>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  事件协议：<code>hello / round_start / line / truncated / round_end / strategy</code>；
+  每条 <code>line</code> 带全局单调 <code>seq</code> 与 SSE <code>id</code>。
+  自动化断言见 <code>scripts/selfcheck.py</code>，实测报告见 <code>artifacts/selfcheck-report*.json</code>。
+</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtTime = (ts) => {
+  const d = new Date(ts * 1000);
+  const p = (n, l=2) => String(n).padStart(l, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(),3)}`;
+};
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const clients = {
+  A: { lines: 0, rounds: 0, trunc: 0, logEl: $('log-A'), dot: $('dot-A') },
+  B: { lines: 0, rounds: 0, trunc: 0, logEl: $('log-B'), dot: $('dot-B') },
+};
+const MAX_ROWS = 400;
+
+function addRow(cid, ev) {
+  const c = clients[cid];
+  const placeholder = c.logEl.querySelector('.empty');
+  if (placeholder) placeholder.remove();
+  const row = document.createElement('div');
+  row.className = 'row';
+  const t = `<span class="t">${fmtTime(ev.at || Date.now()/1000)}</span>`;
+  let body = '';
+  switch (ev.type) {
+    case 'hello':
+      c.dot.className = 'dot live';
+      body = `<span class="tag hello">hello</span>订阅已建立 · mode=${esc(ev.mode)} · ${esc(ev.fifo_path)}`;
+      break;
+    case 'line': {
+      c.lines++;
+      const badge = ['OK','NG','WARN'].includes(ev.result) ? `<span class="badge ${ev.result}">${ev.result}</span>` : '';
+      body = `<span class="tag line">line</span>#${ev.index} 轮${ev.round} <b>${esc(ev.id)}</b> ${badge} <span style="color:var(--muted)">${esc(ev.raw)}</span>`;
+      break;
+    }
+    case 'round_start':
+      c.rounds++;
+      body = `<span class="tag round_start">round_start</span>第 ${ev.round} 轮发端开始写入`;
+      break;
+    case 'round_end':
+      body = `<span class="tag round_end">round_end</span>第 ${ev.round} 轮结束 · 完整行 ${ev.lines} 条` +
+             (ev.truncated ? ' · <b style="color:var(--warn)">含截断残行</b>' : ' · 无残行');
+      break;
+    case 'truncated':
+      c.trunc++;
+      body = `<span class="tag truncated">truncated</span>第 ${ev.round} 轮残行 ${ev.bytes}B 已报截断并丢弃：${esc(ev.partial)}`;
+      break;
+    case 'strategy':
+      body = `<span class="tag strategy">strategy</span>等待策略热切换：${esc(ev.previous)} → <b>${esc(ev.mode)}</b>`;
+      break;
+    case '__error__':
+      c.dot.className = 'dot bad';
+      body = `<span class="tag error">error</span>${esc(ev.error)}`;
+      break;
+    default:
+      body = `<span class="tag ${esc(ev.type)}">${esc(ev.type)}</span>${esc(JSON.stringify(ev))}`;
+  }
+  row.innerHTML = t + body;
+  c.logEl.appendChild(row);
+  while (c.logEl.children.length > MAX_ROWS) c.logEl.removeChild(c.logEl.firstChild);
+  c.logEl.scrollTop = c.logEl.scrollHeight;
+  $(`cnt-${cid}-lines`).textContent = c.lines;
+  $(`cnt-${cid}-rounds`).textContent = c.rounds;
+  $(`cnt-${cid}-trunc`).textContent = c.trunc;
+}
+
+function connect(cid) {
+  const es = new EventSource(`/sse?client=${cid}`);
+  clients[cid].es = es;
+  ['hello','line','round_start','round_end','truncated','strategy'].forEach((type) => {
+    es.addEventListener(type, (e) => {
+      try { addRow(cid, JSON.parse(e.data)); } catch { addRow(cid, {type:'__error__', error:'bad json'}); }
+    });
+  });
+  es.onerror = () => { clients[cid].dot.className = 'dot bad'; /* EventSource 会自动重连 */ };
+  es.onopen = () => { clients[cid].dot.className = 'dot live'; };
+}
+connect('A'); connect('B');
+
+// ---- 服务端状态轮询 + 空读速率 ----
+let lastSample = null;
+async function pollState() {
+  try {
+    const s = await (await fetch('/api/state', { cache: 'no-store' })).json();
+    const modeEl = $('st-mode');
+    modeEl.textContent = s.mode;
+    const chip = $('chip-mode');
+    chip.className = 'chip mode-' + s.mode;
+    $('st-wait').textContent = s.wait_state || '--';
+    $('st-wait2').textContent = s.wait_state || '--';
+    $('st-wait2').className = 'v small ' + (s.mode === 'busy' ? 'red' : 'green');
+    $('st-fifo').textContent = s.fifo_path + (s.fifo_exists ? ' ✓' : ' ✗');
+    $('st-uptime').textContent = s.uptime_s + 's';
+    $('st-subs').textContent = (s.subscribers || []).length;
+    $('st-lines').textContent = s.lines_total;
+    $('st-rounds').textContent = s.rounds_total;
+    $('st-trunc').textContent = s.truncated_total;
+    $('st-empty').textContent = s.empty_reads_busy.toLocaleString();
+    $('st-switches').textContent = s.switches;
+    $('dot-reader').className = 'dot ' + (s.reader_alive ? 'live' : 'bad');
+    const now = performance.now() / 1000;
+    if (lastSample) {
+      const dt = now - lastSample.t;
+      const rate = (s.empty_reads_busy - lastSample.empty) / dt;
+      const el = $('st-empty-rate');
+      el.textContent = rate.toLocaleString(undefined, { maximumFractionDigits: 0 });
+      el.className = rate > 1000 ? 'red' : 'green';
+    }
+    lastSample = { t: now, empty: s.empty_reads_busy };
+  } catch (e) { /* 网络抖动下一轮再试 */ }
+}
+pollState();
+setInterval(pollState, 1000);
+
+// ---- 热修 / 回退 ----
+async function postAction(path, msg) {
+  const btns = [$('btn-hotfix'), $('btn-rollback')];
+  btns.forEach(b => b.disabled = true);
+  $('action-msg').textContent = '请求中…';
+  try {
+    const r = await fetch(path, { method: 'POST' });
+    const data = await r.json();
+    $('action-msg').textContent = data.ok ? `✅ ${msg}（mode=${data.state?.mode}，切换次数 ${data.state?.switches}）`
+                                          : `❌ 失败: ${JSON.stringify(data)}`;
+    pollState();
+  } catch (e) {
+    $('action-msg').textContent = '❌ 请求失败: ' + e;
+  } finally {
+    btns.forEach(b => b.disabled = false);
+  }
+}
+$('btn-hotfix').addEventListener('click', () => postAction('/api/hotfix', '已同进程热修到阻塞等待'));
+$('btn-rollback').addEventListener('click', () => postAction('/api/rollback', '已同进程回退到忙读基线'));
+</script>
+</body>
+</html>

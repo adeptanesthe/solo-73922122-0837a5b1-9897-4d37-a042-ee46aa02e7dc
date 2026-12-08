@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 演练产物（保留目录与 .gitkeep，忽略生成的 trace/日志/报告）
+artifacts/*
+!artifacts/.gitkeep
+!artifacts/README.md
+
+# 本地环境
+*.log
+.DS_Store

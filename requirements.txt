@@ -1,0 +1,4 @@
+# FastAPI 演练运行依赖（容器镜像与本机 uv 虚拟环境共用）
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
